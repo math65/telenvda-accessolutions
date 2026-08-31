@@ -271,7 +271,10 @@ either way and keeps working throughout.
 If the link drops without ending the session, the sound stops but the speech is
 handed back for as long as the interruption lasts, announced by *Sound
 interrupted* and then *Connection restored*. Neither the sound nor the speech is
-left silently missing.
+left silently missing. A few seconds into such a cut, the controlled computer
+looks for a network path again and offers the session over whichever one exists
+now, so a laptop moving from cable to wireless, or a connection that has to fall
+back on the relay, recovers instead of waiting to fail.
 
 While that sound is playing, it steps aside whenever NVDA speaks on the listening
 computer, and comes back as soon as the sentence is over. A synthesiser at the

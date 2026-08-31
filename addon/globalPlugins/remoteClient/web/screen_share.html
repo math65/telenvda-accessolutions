@@ -81,6 +81,52 @@ function fail(reason) {
 	show("" + reason);
 }
 
+/* A connection which drops to "disconnected" often comes back on its own, but just
+ * as often it does not: the path it was using is gone, and it will sit there until
+ * it gives up minutes later. Gathering candidates again finds the path that exists
+ * now, which is what recovers a session after a change of network, a laptop moving
+ * from cable to wireless, or a relayed link that had to be renegotiated.
+ *
+ * Only the computer which made the offer restarts it; the other one simply answers
+ * the new one, over the very same signalling the first offer travelled on. The wait
+ * gives the browser room to recover unaided first, since that is quicker and costs
+ * nothing, and the attempts are counted so that a link which is truly gone is left
+ * to fail rather than renegotiated for ever. */
+const ICE_RESTART_DELAY = 4000;
+const ICE_RESTART_LIMIT = 3;
+let iceRestartTimer = null;
+let iceRestarts = 0;
+
+function scheduleIceRestart() {
+	if (!isPublisher || iceRestartTimer !== null || iceRestarts >= ICE_RESTART_LIMIT) { return; }
+	iceRestartTimer = setTimeout(restartIce, ICE_RESTART_DELAY);
+}
+
+function cancelIceRestart() {
+	if (iceRestartTimer !== null) {
+		clearTimeout(iceRestartTimer);
+		iceRestartTimer = null;
+	}
+	/* It came back, so the next cut starts with a full allowance of its own. */
+	iceRestarts = 0;
+}
+
+async function restartIce() {
+	iceRestartTimer = null;
+	if (stopped || !pc || pc.connectionState !== "disconnected") { return; }
+	iceRestarts++;
+	try {
+		pc.restartIce();
+		await sendOffer();
+	} catch (error) {
+		/* Nothing to report: the connection is still there and still trying, and the
+		   interruption has already been announced. */
+	}
+	if (!stopped && pc && pc.connectionState === "disconnected" && iceRestarts < ICE_RESTART_LIMIT) {
+		iceRestartTimer = setTimeout(restartIce, ICE_RESTART_DELAY);
+	}
+}
+
 /* ------------------------------------------------------------ session setup */
 
 function createConnection(iceServers) {
@@ -96,6 +142,7 @@ function createConnection(iceServers) {
 	pc.onconnectionstatechange = () => {
 		if (stopped) { return; }
 		if (pc.connectionState === "connected") {
+			cancelIceRestart();
 			post({ event: "connected" });
 			show("");
 		} else if (pc.connectionState === "disconnected") {
@@ -108,6 +155,7 @@ function createConnection(iceServers) {
 			   turns into "failed". */
 			post({ event: "interrupted" });
 			show("Connection interrupted...");
+			scheduleIceRestart();
 		} else if (pc.connectionState === "failed") {
 			fail("The connection could not be established");
 		} else if (pc.connectionState === "closed") {
@@ -370,6 +418,10 @@ async function startPublisher(command) {
 	   while the track has not been added. */
 	applyQuality(quality, maxFps);
 	applyAudioQuality();
+	await sendOffer();
+}
+
+async function sendOffer() {
 	const offer = await pc.createOffer();
 	offer.sdp = withStereoOpus(offer.sdp);
 	await pc.setLocalDescription(offer);
@@ -595,6 +647,7 @@ async function drainCandidates() {
 
 function shutdown() {
 	stopped = true;
+	cancelIceRestart();
 	if (audioBridge) {
 		audioBridge.close();
 		audioBridge = null;
@@ -617,7 +670,17 @@ async function poll() {
 			const payload = await response.json();
 			since = payload.next;
 			for (const command of payload.commands) {
-				await handleCommand(command);
+				try {
+					await handleCommand(command);
+				} catch (error) {
+					/* One command which cannot be applied must not take the session
+					   down with it: a stale answer arriving after a fresh offer has
+					   replaced it is exactly what renegotiation produces, and the
+					   connection is none the worse for it. Only losing the bridge
+					   ends a session, which the outer catch handles. Starting is the
+					   exception: there is nothing to carry on with. */
+					if (command.command === "start") { fail("" + error); }
+				}
 			}
 		} catch (error) {
 			/* The bridge is gone, which means the session is over. */
