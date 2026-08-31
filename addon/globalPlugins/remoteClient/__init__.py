@@ -205,6 +205,8 @@ class GlobalPlugin(_GlobalPlugin):
 			self.script_screenshot_powershell,
 			self.script_toggle_screen_share,
 			self.script_toggle_remote_sound,
+			self.script_remote_sound_louder,
+			self.script_remote_sound_quieter,
 			self.script_toggle_remote_mouse,
 		)
 		self.is_connect_dialog_open = False
@@ -995,12 +997,8 @@ class GlobalPlugin(_GlobalPlugin):
 		On the controlling computer, watching a screen without being able to act on it
 		is of little use, so the keyboard follows the picture.
 		"""
-		session = None
-		if self.master_session is not None and self._is_master_connected():
-			session = self.master_session
-		elif self.slave_session is not None and self._is_slave_connected():
-			session = self.slave_session
-		if session is None or session.screen_share is None:
+		session = self._screen_share_session()
+		if session is None:
 			ui.message(_("Not connected."))
 			return
 		configuration.record_activity()
@@ -1028,16 +1026,53 @@ class GlobalPlugin(_GlobalPlugin):
 		keyboard following it, so this neither takes control nor gives it back. It can be
 		turned on while a screen is already being watched, and the picture then stays.
 		"""
+		session = self._screen_share_session()
+		if session is None:
+			ui.message(_("Not connected."))
+			return
+		configuration.record_activity()
+		ui.message(session.screen_share.toggle_audio())
+
+	@script(
+		# Translators: raise remote sound volume gesture description
+		_("Turns up the sound coming from the controlled computer"),
+		gesture="kb:control+shift+NVDA+pageUp",
+		**speakOnDemand)
+	def script_remote_sound_louder(self, gesture):
+		self._adjust_remote_sound(1)
+
+	@script(
+		# Translators: lower remote sound volume gesture description
+		_("Turns down the sound coming from the controlled computer"),
+		gesture="kb:control+shift+NVDA+pageDown",
+		**speakOnDemand)
+	def script_remote_sound_quieter(self, gesture):
+		self._adjust_remote_sound(-1)
+
+	def _adjust_remote_sound(self, steps):
+		"""Move the volume of the remote sound, and say where it landed.
+
+		Only that sound moves. The volume of this computer is left alone, so the
+		synthesiser stays exactly where its user set it while a remote video is turned
+		down under it.
+		"""
+		session = self._screen_share_session()
+		if session is None:
+			ui.message(_("Not connected."))
+			return
+		configuration.record_activity()
+		ui.message(session.screen_share.adjust_audio_volume(steps))
+
+	def _screen_share_session(self):
+		"""The connected session screen sharing is driven through, or None."""
 		session = None
 		if self.master_session is not None and self._is_master_connected():
 			session = self.master_session
 		elif self.slave_session is not None and self._is_slave_connected():
 			session = self.slave_session
 		if session is None or session.screen_share is None:
-			ui.message(_("Not connected."))
-			return
-		configuration.record_activity()
-		ui.message(session.screen_share.toggle_audio())
+			return None
+		return session
 
 	def _take_control_for_screen_share(self, gesture):
 		"""Send the keyboard to the controlled computer now that its screen is requested."""

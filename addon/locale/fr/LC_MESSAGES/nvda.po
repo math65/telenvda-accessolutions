@@ -1617,6 +1617,9 @@ msgstr "Son distant demandé"
 msgid "Remote sound stopped"
 msgstr "Son distant arrêté"
 
+msgid "Remote sound {volume} percent"
+msgstr "Son distant {volume} pour cent"
+
 msgid "Screen sharing with sound requested"
 msgstr "Partage d'écran avec son demandé"
 
@@ -1634,6 +1637,19 @@ msgstr "Demande de partage du son"
 
 msgid "The other computer does not support sending its sound"
 msgstr "L'autre ordinateur ne peut pas envoyer son son"
+
+msgid ""
+"The volume of the remote sound can only be set on the controlling "
+"computer"
+msgstr ""
+"Le volume du son distant ne peut être réglé que depuis l'ordinateur "
+"contrôleur"
+
+msgid "Turns down the sound coming from the controlled computer"
+msgstr "Diminue le son provenant de l'ordinateur contrôlé"
+
+msgid "Turns up the sound coming from the controlled computer"
+msgstr "Augmente le son provenant de l'ordinateur contrôlé"
 
 msgid ""
 "When the sound of the controlled computer already contains its own "

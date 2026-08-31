@@ -236,6 +236,13 @@ is already being watched, and the picture then continues. Because adding or
 removing the sound changes what the controlled computer is being asked for, its
 user is asked again.
 
+**NVDA+Control+Shift+Page up** and **NVDA+Control+Shift+Page down** turn that
+sound up and down, in steps of ten percent, and the level reached is announced.
+Only the sound arriving from the other computer moves: the volume of this
+computer is left alone, so the synthesiser stays exactly where its user set it
+while a remote video is turned down under it. The level is remembered from one
+session to the next.
+
 It travels the same way as the picture, directly between the two computers, in
 stereo, and is never recorded at either end. It needs the same Chromium browser
 and the same relay support as screen sharing, and both computers must run a

@@ -62,6 +62,13 @@ MSG_TURN_CREDENTIALS = "turn_credentials"
 #: or broken peer must not be able to make the engine allocate unbounded memory.
 MAX_SIGNALING_PAYLOAD = 64 * 1024
 
+#: Bounds and step of the volume the remote sound is played at here, as a percentage
+#: of what the controlled computer plays. Ten steps is coarse enough to cross the
+#: range in a few keystrokes and fine enough to settle a video under a synthesiser.
+AUDIO_VOLUME_MIN = 0
+AUDIO_VOLUME_MAX = 100
+AUDIO_VOLUME_STEP = 10
+
 
 
 def is_enabled():
@@ -96,6 +103,34 @@ def is_audio_share_allowed():
 	except Exception:
 		logger.debug("Unable to read the audio sharing configuration", exc_info=True)
 		return False
+
+
+def audio_volume():
+	"""How loud the sound of the controlled computer is played here, as a percentage.
+
+	This is the volume of that sound alone, on this computer. Nothing on the far end
+	moves, and neither does the volume of anything else played here: a user who turns
+	a remote video down keeps their own synthesiser exactly where it was.
+	"""
+	try:
+		return clamp_audio_volume(int(configuration.get_config()["screen_share"]["audio_volume"]))
+	except Exception:
+		logger.debug("Unable to read the remote sound volume", exc_info=True)
+		return AUDIO_VOLUME_MAX
+
+
+def set_audio_volume(value):
+	"""Remember the volume the remote sound is played at, for the sessions to come."""
+	try:
+		config = configuration.get_config()
+		config["screen_share"]["audio_volume"] = clamp_audio_volume(value)
+		config.write()
+	except Exception:
+		logger.debug("Unable to save the remote sound volume", exc_info=True)
+
+
+def clamp_audio_volume(value):
+	return max(AUDIO_VOLUME_MIN, min(AUDIO_VOLUME_MAX, int(value)))
 
 
 def is_input_control_allowed():
@@ -223,6 +258,31 @@ class ScreenShareManager:
 			# Translators: message spoken when the sound of the controlled computer is turned off
 			return _("Remote sound stopped")
 		return self._restart(want_video=self.video_requested, want_audio=True)
+
+	def adjust_audio_volume(self, steps):
+		"""Turn the sound coming from the controlled computer up or down by so many steps.
+
+		The setting is remembered, so it can be moved before a session begins and the
+		next one starts where the last one was left. Returns a message to report.
+		"""
+		if self.role != ROLE_VIEWER:
+			# Translators: message spoken when the volume of the remote sound is changed on the wrong computer
+			return _("The volume of the remote sound can only be set on the controlling computer")
+		volume = clamp_audio_volume(audio_volume() + steps * AUDIO_VOLUME_STEP)
+		set_audio_volume(volume)
+		self._send_audio_volume()
+		# Translators: reports the volume the sound of the controlled computer is played at, as a percentage
+		return _("Remote sound {volume} percent").format(volume=volume)
+
+	def _send_audio_volume(self):
+		"""Tell the page how loud to play what arrives."""
+		if self.role != ROLE_VIEWER or self.state == STATE_IDLE:
+			return
+		self.helper.send(command="volume", value=self._playback_volume())
+
+	def _playback_volume(self):
+		"""The fraction of the original sound the page must play, ducking included."""
+		return round(audio_volume() / 100.0, 3)
 
 	def _end_from_publisher(self):
 		"""End the session from the computer which is being watched or listened to."""
@@ -553,6 +613,7 @@ class ScreenShareManager:
 			ice_servers=self.ice_servers,
 			receive_video=self.video_active,
 			receive_audio=self.audio_active,
+			volume=self._playback_volume(),
 		)
 
 	def handle_stop(self, origin=None, **kwargs):

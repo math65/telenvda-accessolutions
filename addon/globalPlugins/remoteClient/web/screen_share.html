@@ -48,6 +48,10 @@ let audioBridge = null;
    display. */
 let receiveAudio = false;
 let receiveVideo = true;
+/* How loud what arrives is played, as a fraction of what the far end plays. NVDA
+   owns this number: it holds the setting of the user and lowers it while the
+   synthesiser speaks over the sound. */
+let playbackVolume = 1;
 let since = 0;
 let stopped = false;
 /* Candidates that arrive before the remote description does cannot be added yet. */
@@ -55,6 +59,10 @@ const pendingCandidates = [];
 
 function show(text) {
 	messageNode.textContent = text;
+}
+
+function applyVolume() {
+	video.volume = Math.max(0, Math.min(1, playbackVolume));
 }
 
 function post(payload) {
@@ -114,6 +122,7 @@ function createConnection(iceServers) {
 			   for, so it is unmuted here, and the browser is started with the flag that
 			   lets it play without a click nobody could give in an off screen window. */
 			video.muted = !receiveAudio;
+			applyVolume();
 			const played = video.play();
 			if (played && played.catch) {
 				played.catch((error) => {
@@ -536,6 +545,7 @@ async function handleCommand(command) {
 			/* Set before the first track arrives: ontrack reads them. */
 			receiveAudio = !!command.receive_audio;
 			receiveVideo = command.receive_video !== false;
+			if (typeof command.volume === "number") { playbackVolume = command.volume; }
 			if (command.allow_input) { enableInput(); }
 			if (!receiveVideo) {
 				show("Waiting for the sound...");
@@ -566,6 +576,11 @@ async function handleCommand(command) {
 			await pc.addIceCandidate(candidate).catch(() => {});
 		} else {
 			pendingCandidates.push(candidate);
+		}
+	} else if (name === "volume") {
+		if (typeof command.value === "number") {
+			playbackVolume = command.value;
+			applyVolume();
 		}
 	} else if (name === "stop") {
 		shutdown();

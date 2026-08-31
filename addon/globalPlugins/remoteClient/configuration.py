@@ -90,6 +90,7 @@ configspec = StringIO("""
 	quality = option("low", "balanced", "high", default="balanced")
 	share_audio = boolean(default=True)
 	mute_remote_speech_with_audio = boolean(default=True)
+	audio_volume = integer(default=100)
 
 [keep_awake]
 	enabled = boolean(default=True)
