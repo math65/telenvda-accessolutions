@@ -643,6 +643,9 @@ class OptionsDialog(SettingsPanel):
 		# Translators: A checkbox in add-on options dialog to stop speaking what the controlled computer reports when the sound it sends already contains its own screen reader.
 		self.screen_share_mute_speech = wx.CheckBox(self, wx.ID_ANY, label=_("When the sound of the controlled computer already contains its own screen reader, do not also speak what it reports"))
 		sizer.Add(self.screen_share_mute_speech)
+		# Translators: A checkbox in add-on options dialog to turn the sound of the controlled computer down while NVDA is speaking over it. Ducking is the term NVDA uses for its own setting of the same kind.
+		self.screen_share_duck_audio = wx.CheckBox(self, wx.ID_ANY, label=_("Duck the sound of the controlled computer while NVDA speaks"))
+		sizer.Add(self.screen_share_duck_audio)
 		# Translators: a text field in add-on options dialog to set the portcheck service URL
 		sizer.Add(wx.StaticText(self, wx.ID_ANY, label=_("Portcheck &service URL: ")))
 		self.portcheck = wx.TextCtrl(self, wx.ID_ANY)
@@ -683,6 +686,7 @@ class OptionsDialog(SettingsPanel):
 		self.screen_share_quality.Enable(enabled)
 		self.screen_share_audio.Enable(enabled)
 		self.screen_share_mute_speech.Enable(enabled)
+		self.screen_share_duck_audio.Enable(enabled)
 
 	def on_autoconnect(self, evt):
 		if self.autoconnect.GetValue() and not self._autoconnect_was_enabled:
@@ -804,6 +808,7 @@ class OptionsDialog(SettingsPanel):
 		self.screen_share_max_fps.SetValue(int(config['screen_share']['max_fps']))
 		self.screen_share_audio.SetValue(bool(config['screen_share']['share_audio']))
 		self.screen_share_mute_speech.SetValue(bool(config['screen_share']['mute_remote_speech_with_audio']))
+		self.screen_share_duck_audio.SetValue(bool(config['screen_share']['duck_audio_while_speaking']))
 		max_width = int(config['screen_share']['max_width'])
 		if max_width not in SCREEN_SHARE_WIDTHS:
 			max_width = SCREEN_SHARE_DEFAULT_WIDTH
@@ -935,6 +940,7 @@ class OptionsDialog(SettingsPanel):
 		config['screen_share']['max_fps'] = int(self.screen_share_max_fps.GetValue())
 		config['screen_share']['share_audio'] = self.screen_share_audio.GetValue()
 		config['screen_share']['mute_remote_speech_with_audio'] = self.screen_share_mute_speech.GetValue()
+		config['screen_share']['duck_audio_while_speaking'] = self.screen_share_duck_audio.GetValue()
 		config['screen_share']['max_width'] = SCREEN_SHARE_WIDTHS[self.screen_share_max_width.GetSelection()]
 		config['screen_share']['quality'] = SCREEN_SHARE_QUALITIES[self.screen_share_quality.GetSelection()]
 		config['updates']['check_at_startup'] = self.check_updates.GetValue()

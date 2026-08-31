@@ -1604,6 +1604,9 @@ msgstr ""
 "entendra tout ce que cet ordinateur joue, y compris les appels et les "
 "vidéos."
 
+msgid "Duck the sound of the controlled computer while NVDA speaks"
+msgstr "Atténuer le son de l'ordinateur contrôlé pendant que NVDA parle"
+
 msgid ""
 "Plays or stops playing the sound of the controlled computer on this "
 "one"

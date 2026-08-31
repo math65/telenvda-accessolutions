@@ -19,6 +19,7 @@ screen sharing is turned off in the configuration, :func:`is_available` returns
 False, the feature is never announced, and the add-on behaves exactly as before.
 """
 
+import threading
 from logging import getLogger
 
 import wx
@@ -31,6 +32,31 @@ from . import audio_bridge, capabilities, configuration, edge_engine
 from .transport import TransportEvents
 
 logger = getLogger("screen_share")
+
+try:
+	import audioDucking
+	import config
+except ImportError:
+	logger.debug("This NVDA has no audio ducking of its own", exc_info=True)
+	audioDucking = None
+	config = None
+
+try:
+	import synthDriverHandler
+	from speech import extensions as speech_extensions
+	#: Whether NVDA tells add-ons when the synthesiser starts and finishes speaking.
+	#: Both halves are needed: without the second, the sound would be turned down for
+	#: the first word of the session and never turned back up. These notifications
+	#: arrived long after the oldest NVDA this add-on supports, so their absence is a
+	#: normal state and simply means the sound is never lowered.
+	HAS_SPEECH_NOTIFICATIONS = hasattr(speech_extensions, "pre_speech") and hasattr(
+		synthDriverHandler, "synthDoneSpeaking"
+	)
+except ImportError:
+	logger.debug("This NVDA does not report what the synthesiser is doing", exc_info=True)
+	synthDriverHandler = None
+	speech_extensions = None
+	HAS_SPEECH_NOTIFICATIONS = False
 
 try:
 	addonHandler.initTranslation()
@@ -68,6 +94,21 @@ MAX_SIGNALING_PAYLOAD = 64 * 1024
 AUDIO_VOLUME_MIN = 0
 AUDIO_VOLUME_MAX = 100
 AUDIO_VOLUME_STEP = 10
+
+#: What the remote sound is turned down to while the synthesiser speaks over it, as
+#: a fraction of the volume its user chose. Low enough for words to come through a
+#: song, and deliberately not silence: someone asking what a machine is playing
+#: needs to keep hearing it while they are being told about it.
+DUCKED_RATIO = 0.2
+
+#: How long the sound stays down after the synthesiser has finished, so that a run
+#: of short utterances does not make it pump up and down between every one of them.
+DUCK_RELEASE_DELAY = 0.35
+
+#: Longest the sound stays down without the synthesiser saying it has finished. Every
+#: synthesiser shipped with NVDA sends that notification, but one which does not
+#: would otherwise leave the sound down for the rest of the session.
+DUCK_HOLD_LIMIT = 10.0
 
 
 
@@ -133,6 +174,54 @@ def clamp_audio_volume(value):
 	return max(AUDIO_VOLUME_MIN, min(AUDIO_VOLUME_MAX, int(value)))
 
 
+def nvda_ducks_every_application():
+	"""Whether NVDA is already asking Windows to turn other applications down.
+
+	NVDA has an audio ducking of its own: it tells Windows, through the accessibility
+	utility state, to hold every other application down while it speaks. The browser
+	playing the remote sound is one of those applications, so where that is on there
+	is nothing left for this add-on to do — and doing it a second time would take the
+	sound to a twenty-fifth of itself.
+
+	No ducking has been mode zero since the setting existed, which is what is compared
+	here rather than an enumeration that has not always been one.
+	"""
+	if audioDucking is None or config is None:
+		return False
+	try:
+		if not audioDucking.isAudioDuckingSupported():
+			return False
+		return int(config.conf["audio"]["audioDuckingMode"]) != 0
+	except Exception:
+		logger.debug("Unable to read the NVDA audio ducking mode", exc_info=True)
+		return False
+
+
+def is_audio_ducking_enabled():
+	"""Whether the remote sound steps aside while NVDA speaks over it.
+
+	Speech and a shared sound compete for the same ears. A synthesiser at the same
+	level as a film is hard work to follow, and turning the film down by hand for
+	every announcement is not something anyone will do.
+
+	NVDA does this for every application at once, but only for an installed copy
+	running with UI access, and only when its user turned it on, which is not the
+	default. What is done here touches the sound of the other computer alone and
+	nothing else this one is playing, so it is worth having even where NVDA could
+	duck everything — but not at the same time as it.
+
+	Read on each utterance rather than once a session, so that clearing the option,
+	or turning the ducking of NVDA on, is heard straight away.
+	"""
+	if not HAS_SPEECH_NOTIFICATIONS or nvda_ducks_every_application():
+		return False
+	try:
+		return bool(configuration.get_config()["screen_share"]["duck_audio_while_speaking"])
+	except Exception:
+		logger.debug("Unable to read the sound ducking configuration", exc_info=True)
+		return True
+
+
 def is_input_control_allowed():
 	"""Whether this computer accepts to be driven with the remote mouse.
 
@@ -178,6 +267,12 @@ class ScreenShareManager:
 		#: twice; when it is, the speech keeps coming through the relay, which is both
 		#: faster and rendered with the settings of whoever is listening.
 		self.audio_excludes_nvda = False
+		#: Whether the remote sound is currently stepped aside for the synthesiser, and
+		#: the timer which will bring it back. Both are only ever touched on the side
+		#: which listens.
+		self.audio_ducked = False
+		self._duck_timer = None
+		self._listening_to_speech = False
 		#: Whether the link dropped without the session ending. A WebRTC connection can
 		#: sit in that state for tens of seconds before it either recovers or gives up,
 		#: and no media flows meanwhile.
@@ -281,8 +376,79 @@ class ScreenShareManager:
 		self.helper.send(command="volume", value=self._playback_volume())
 
 	def _playback_volume(self):
-		"""The fraction of the original sound the page must play, ducking included."""
-		return round(audio_volume() / 100.0, 3)
+		"""The fraction of the original sound the page must play."""
+		level = audio_volume() / 100.0
+		if self.audio_ducked:
+			level *= DUCKED_RATIO
+		return round(level, 3)
+
+	# Stepping the sound aside while the synthesiser speaks.
+
+	def _listen_to_speech(self, listen):
+		"""Follow, or stop following, what the synthesiser of this computer is doing."""
+		if listen == self._listening_to_speech or not HAS_SPEECH_NOTIFICATIONS:
+			return
+		try:
+			if listen:
+				speech_extensions.pre_speech.register(self._on_speech_started)
+				speech_extensions.speechCanceled.register(self._on_speech_finished)
+				synthDriverHandler.synthDoneSpeaking.register(self._on_speech_finished)
+			else:
+				speech_extensions.pre_speech.unregister(self._on_speech_started)
+				speech_extensions.speechCanceled.unregister(self._on_speech_finished)
+				synthDriverHandler.synthDoneSpeaking.unregister(self._on_speech_finished)
+		except Exception:
+			logger.exception("Unable to follow what the synthesiser is doing")
+			return
+		self._listening_to_speech = listen
+		if not listen:
+			self._cancel_duck_timer()
+			self._set_ducked(False)
+
+	def _on_speech_started(self, **kwargs):
+		"""The synthesiser is about to speak: get the remote sound out of its way.
+
+		Called on whichever thread asked for the speech, which is why nothing here
+		touches the user interface: the command goes straight into the mailbox the page
+		polls, and a poll held open picks it up at once.
+		"""
+		if not is_audio_ducking_enabled():
+			# Cleared while the sound was down. Bring it back rather than wait for the
+			# safety timer, so the option is heard to take effect.
+			if self.audio_ducked:
+				self._cancel_duck_timer()
+				self._set_ducked(False)
+			return
+		self._arm_duck_timer(DUCK_HOLD_LIMIT)
+		self._set_ducked(True)
+
+	def _on_speech_finished(self, **kwargs):
+		"""It has finished, or was cut short: bring the sound back, after a breath."""
+		if self.audio_ducked:
+			self._arm_duck_timer(DUCK_RELEASE_DELAY)
+
+	def _arm_duck_timer(self, delay):
+		self._cancel_duck_timer()
+		timer = threading.Timer(delay, self._release_duck)
+		timer.daemon = True
+		self._duck_timer = timer
+		timer.start()
+
+	def _cancel_duck_timer(self):
+		timer, self._duck_timer = self._duck_timer, None
+		if timer is not None:
+			timer.cancel()
+
+	def _release_duck(self):
+		self._duck_timer = None
+		self._set_ducked(False)
+
+	def _set_ducked(self, ducked):
+		ducked = bool(ducked) and self.audio_active
+		if ducked == self.audio_ducked:
+			return
+		self.audio_ducked = ducked
+		self._send_audio_volume()
 
 	def _end_from_publisher(self):
 		"""End the session from the computer which is being watched or listened to."""
@@ -373,6 +539,8 @@ class ScreenShareManager:
 		self.audio_active = bool(active)
 		if not self.audio_active:
 			self.audio_interrupted = False
+		# Only the computer which plays the sound has any reason to step it aside.
+		self._listen_to_speech(self.audio_active and self.role == ROLE_VIEWER)
 		self._apply_speech_muting()
 
 	def _apply_speech_muting(self):

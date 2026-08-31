@@ -91,6 +91,7 @@ configspec = StringIO("""
 	share_audio = boolean(default=True)
 	mute_remote_speech_with_audio = boolean(default=True)
 	audio_volume = integer(default=100)
+	duck_audio_while_speaking = boolean(default=True)
 
 [keep_awake]
 	enabled = boolean(default=True)

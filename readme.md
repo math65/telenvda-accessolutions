@@ -273,7 +273,24 @@ handed back for as long as the interruption lasts, announced by *Sound
 interrupted* and then *Connection restored*. Neither the sound nor the speech is
 left silently missing.
 
-Two options are available in the add-on settings:
+While that sound is playing, it steps aside whenever NVDA speaks on the listening
+computer, and comes back as soon as the sentence is over. A synthesiser at the
+same level as a film is hard work to follow, and turning the film down by hand
+for every announcement is not something anyone would do. The sound is turned down
+rather than silenced, so it can still be heard doing whatever is being talked
+about.
+
+NVDA has an audio ducking of its own, which asks Windows to hold *every* other
+application down while it speaks. Where that is turned on, the browser carrying
+the remote sound is already one of them, so this add-on stands aside and lets it
+do the work; doing both would take the sound far below anything useful. NVDA's
+own ducking is off by default and is only available to an installed copy running
+with UI access, which is why the add-on does it on its own the rest of the time —
+and, unlike NVDA's, only for the sound of the other computer, leaving whatever
+else this one is playing alone. It also needs a recent enough NVDA to say when it
+starts and stops speaking; on an older one the sound simply stays where it is.
+
+Three options are available in the add-on settings:
 
 * **Allow sending the sound of this computer, after confirmation**, which
   refuses the request outright when cleared, on this computer only. Clearing it
@@ -283,6 +300,10 @@ Two options are available in the add-on settings:
   from being heard twice. It only has an effect when the far end could not leave
   its screen reader out, which is why the condition is part of the wording.
   Clear it to hear both.
+* **Duck the sound of the controlled computer while NVDA speaks**, which is what
+  steps that sound aside for an announcement. It has no effect while NVDA is
+  ducking every application itself. Clear it to keep the remote sound at one
+  level throughout.
 
 ## Controlling the remote computer
 
