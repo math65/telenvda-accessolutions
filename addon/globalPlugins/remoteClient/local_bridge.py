@@ -21,7 +21,9 @@ The server exists only while a session does, and it serves exactly one document.
 The exchange itself is a mailbox rather than a socket. NVDA drops commands in,
 the page collects them by polling, and posts its events back. A WebSocket would
 be tidier, but this needs no extra dependency and no handshake, and the volume is
-a handful of small JSON objects per session.
+a handful of small JSON objects per session. A poll which finds the mailbox empty
+is held open until something is dropped in, so a command reaches the page at once
+rather than at the next poll, and an idle session costs almost no request at all.
 """
 
 import base64
@@ -42,6 +44,13 @@ MAX_BODY = 128 * 1024
 
 #: A page which stopped collecting its commands must not make NVDA grow without end.
 MAX_PENDING = 500
+
+#: How long a poll with nothing to collect is held open before it is answered empty.
+#: Long enough that a quiet session costs a couple of requests a minute rather than
+#: several a second, short enough to stay well under the silence after which the
+#: engine gives the page up for dead: a page with nothing to do must still prove,
+#: often enough, that it is there.
+POLL_HOLD = 2.0
 
 #: File served to the browser, next to this module.
 PAGE_SUBDIR = "web"
@@ -116,7 +125,7 @@ class _Handler(BaseHTTPRequestHandler):
 				since = int((query.get("since") or ["0"])[0])
 			except ValueError:
 				since = 0
-			commands, nxt = self.server.mailbox.fetch(since)
+			commands, nxt = self.server.mailbox.fetch(since, POLL_HOLD)
 			return self._reply_json({"commands": commands, "next": nxt})
 		return self._reply(404)
 
@@ -162,19 +171,42 @@ class _Mailbox:
 	"""Commands waiting for the page to collect them."""
 
 	def __init__(self):
-		self._lock = threading.Lock()
+		self._condition = threading.Condition()
 		self._commands = []
+		self._closed = False
 
 	def post(self, command):
-		with self._lock:
+		with self._condition:
 			if len(self._commands) >= MAX_PENDING:
 				logger.warning("The screen sharing page stopped collecting its commands")
 				return
 			self._commands.append((len(self._commands) + 1, command))
+			self._condition.notify_all()
 
-	def fetch(self, since):
-		with self._lock:
-			return [c for (i, c) in self._commands if i > since], len(self._commands)
+	def fetch(self, since, timeout=0.0):
+		"""Return the commands posted after `since`, waiting for one to appear.
+
+		A poll which finds nothing is held open rather than answered empty, so a
+		command is acted upon as soon as it is posted instead of waiting for the next
+		poll. That matters for the volume: lowering the remote sound a tenth of a
+		second after the synthesiser has started drowns the word which needed hearing.
+		"""
+		deadline = time.monotonic() + timeout
+		with self._condition:
+			while True:
+				commands = [c for (i, c) in self._commands if i > since]
+				if commands or self._closed:
+					return commands, len(self._commands)
+				left = deadline - time.monotonic()
+				if left <= 0:
+					return [], len(self._commands)
+				self._condition.wait(left)
+
+	def close(self):
+		"""Release the polls being held, when the session is over."""
+		with self._condition:
+			self._closed = True
+			self._condition.notify_all()
 
 
 class LocalBridge:
@@ -238,10 +270,13 @@ class LocalBridge:
 
 	def stop(self):
 		server, self._server = self._server, None
+		mailbox, self._mailbox = self._mailbox, _Mailbox()
 		self._thread = None
 		self.token = None
 		self.origin = None
-		self._mailbox = _Mailbox()
+		# Before shutting the server down: a poll being held open would otherwise sit
+		# on its thread until it times out, with nothing left to answer it.
+		mailbox.close()
 		if server is None:
 			return
 		try:

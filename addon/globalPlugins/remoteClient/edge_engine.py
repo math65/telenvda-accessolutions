@@ -27,8 +27,9 @@ _WATCH_INTERVAL = 1.0
 #: A first start on a brand new profile is not instant.
 _START_GRACE = 30.0
 
-#: The page polls every 150 ms, so a silence this long means it is gone: window
-#: closed, tab crashed, or browser killed. The margin covers a busy computer.
+#: A poll of the page is held open for at most local_bridge.POLL_HOLD, so a silence
+#: longer than this means it is gone: window closed, tab crashed, or browser killed.
+#: The margin covers both that hold and a busy computer.
 _SILENCE_LIMIT = 5.0
 
 #: The role whose window is hidden. Kept in step with screen_share.ROLE_PUBLISHER and
@@ -36,7 +37,8 @@ _SILENCE_LIMIT = 5.0
 _PUBLISHER = "publisher"
 
 #: Time left to the page to collect the stop command and release the capture before
-#: the browser is closed under it. It polls every 150 ms.
+#: the browser is closed under it. A poll being held open is answered as soon as the
+#: command is posted, so this is spent releasing rather than waiting.
 _CLOSE_GRACE = 0.4
 
 

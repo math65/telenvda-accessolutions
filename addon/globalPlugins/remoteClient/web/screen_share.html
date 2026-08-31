@@ -609,7 +609,11 @@ async function poll() {
 			shutdown();
 			return;
 		}
-		await new Promise((resolve) => setTimeout(resolve, 150));
+		/* The bridge holds a poll open while it has nothing to hand over, so this
+		   loop is not a timer: it comes back the moment a command is posted. The
+		   pause only guards against spinning if the bridge ever answered at once
+		   and without end. */
+		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 }
 
