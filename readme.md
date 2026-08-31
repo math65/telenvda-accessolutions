@@ -199,8 +199,10 @@ When any of these is missing, the command reports it and nothing else changes.
 The browser is used only as the video engine. On the computer being shared, it
 runs in a window kept off screen so that it never captures itself and never
 takes the focus away from NVDA. On the controlling computer, it shows the
-picture. No browsing profile of the user is touched: a temporary one is created
-for the session and removed afterwards.
+picture — and is kept off screen there too when the session carries no picture
+at all, since a window with nothing in it has no business taking the focus or
+joining the window list. No browsing profile of the user is touched: a temporary
+one is created for the session and removed afterwards.
 
 Three settings tune the picture in the add-on options: the maximum number of
 images per second, the maximum width the picture is scaled down to before being
@@ -231,7 +233,8 @@ the sound of the machine rather than a recording of NVDA talking over it.
 
 The sound can be used on its own, without watching anything. When no picture was
 asked for, none is sent and none is encoded, so a sound only session costs a
-fraction of what a shared screen costs. It can also be turned on while a screen
+fraction of what a shared screen costs, and no window appears on either
+computer: the sound simply starts playing. It can also be turned on while a screen
 is already being watched, and the picture then continues. Because adding or
 removing the sound changes what the controlled computer is being asked for, its
 user is asked again.

@@ -888,8 +888,11 @@ class ScreenShareManager:
 			ui.message(_refusal_message(reason))
 			return
 		self.state = STATE_CONNECTING
+		self.video_active = bool(video)
 		try:
-			self.helper.start(ROLE_VIEWER)
+			# With no picture to put in it, the window has nothing to show and is kept
+			# off screen, exactly as it is on the computer being listened to.
+			self.helper.start(ROLE_VIEWER, has_picture=self.video_active)
 		except Exception:
 			logger.exception("Unable to start the screen sharing video engine")
 			self.stop()
@@ -897,7 +900,6 @@ class ScreenShareManager:
 			ui.message(_("Unable to start screen sharing"))
 			return
 		self.input_allowed = bool(allow_input)
-		self.video_active = bool(video)
 		self.audio_excludes_nvda = bool(audio_excludes_nvda)
 		self._set_audio_active(audio)
 		self.helper.send(

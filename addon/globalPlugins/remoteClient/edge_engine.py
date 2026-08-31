@@ -72,18 +72,26 @@ class EdgeEngine:
 		"""
 		return self._bridge.origin
 
-	def start(self, role):
-		"""Open the browser on the signalling page. Raises RuntimeError when unusable."""
+	def start(self, role, has_picture=True):
+		"""Open the browser on the signalling page. Raises RuntimeError when unusable.
+
+		`has_picture` says whether this session carries a picture at all. It only ever
+		differs from the default on the computer doing the watching, and only for a
+		session which asked for the sound alone.
+		"""
 		if self.running:
 			return
 		self._stopping = False
 		self._bridge.start()
 		try:
 			# The window is hidden on the computer whose screen is captured, and is the
-			# whole interface on the computer doing the watching.
+			# whole interface on the computer doing the watching — but only while there
+			# is a picture in it. A session carrying nothing but sound has nothing to
+			# show, so the window goes off screen there too rather than take the focus,
+			# join the window list, and let one careless keystroke close the sound.
 			self._window.start(
 				self._bridge.page_url(role),
-				off_screen=role == _PUBLISHER,
+				off_screen=role == _PUBLISHER or not has_picture,
 			)
 		except Exception:
 			self._bridge.stop()
