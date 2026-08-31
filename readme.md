@@ -262,6 +262,12 @@ reports separately then keeps being spoken as usual, through the relay, which is
 both quicker than the sound stream and rendered with the synthesiser, voice and
 rate of whoever is listening.
 
+If that helper stops in the middle of a session — an audio device pulled out, an
+audio engine that gave up — another is started in its place and the sound picks up
+where it left off, without the session being renegotiated. After three attempts
+the sound is given up on and said to be so at both ends, rather than left as an
+unexplained silence; a session which was also showing a screen goes on showing it.
+
 On an older Windows, or if the helper cannot start, the browser captures the
 whole mix as before, screen reader included. The speech that computer also
 reports is then not spoken a second time, so it is heard as it really sounds

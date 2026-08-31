@@ -1641,6 +1641,12 @@ msgstr "Demande de partage du son"
 msgid "The other computer does not support sending its sound"
 msgstr "L'autre ordinateur ne peut pas envoyer son son"
 
+msgid "The other computer stopped sending its sound"
+msgstr "L'autre ordinateur a cessé d'envoyer son son"
+
+msgid "The sound of this computer is no longer being shared"
+msgstr "Le son de cet ordinateur n'est plus partagé"
+
 msgid ""
 "The volume of the remote sound can only be set on the controlling "
 "computer"

@@ -103,7 +103,7 @@ class AudioBridge:
 				],
 				stdin=subprocess.PIPE,
 				stdout=subprocess.PIPE,
-				stderr=subprocess.DEVNULL,
+				stderr=subprocess.PIPE,
 				creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
 			)
 			self._process.stdin.write((token + "\n").encode("ascii"))
@@ -112,6 +112,7 @@ class AudioBridge:
 			logger.exception("Unable to start the audio capture helper")
 			self.stop()
 			return None
+		self._watch_errors(self._process)
 
 		port = self._read_port()
 		if port is None:
@@ -121,6 +122,30 @@ class AudioBridge:
 		self.url = "ws://127.0.0.1:%d/?token=%s" % (port, token)
 		logger.debug("Audio capture helper listening on port %d", port)
 		return self.url
+
+	def _watch_errors(self, process):
+		"""Carry what the helper writes on its error output into the NVDA log.
+
+		The helper only writes there when something went wrong — an audio engine which
+		refused the activation, a device which disappeared — and that is precisely what
+		has to be readable afterwards, since none of it is visible anywhere else. It is
+		logged as a warning rather than at a lower level because NVDA discards anything
+		below that from a logger which is not its own.
+
+		Reading it is not optional either: a pipe nobody empties eventually fills, and
+		the helper would then block on its next complaint rather than go on capturing.
+		"""
+
+		def read():
+			try:
+				for line in iter(process.stderr.readline, b""):
+					line = line.decode("utf-8", "replace").strip()
+					if line:
+						logger.warning("Audio capture helper: %s", line)
+			except Exception:
+				pass  # The helper is gone, which the caller finds out for itself.
+
+		threading.Thread(target=read, name="audio_bridge_errors", daemon=True).start()
 
 	def _read_port(self):
 		"""Read the "PORT n" line the helper prints once it listens."""
@@ -154,7 +179,7 @@ class AudioBridge:
 				process.terminate()
 		except Exception:
 			logger.debug("Unable to stop the audio capture helper", exc_info=True)
-		for stream in (process.stdin, process.stdout):
+		for stream in (process.stdin, process.stdout, process.stderr):
 			try:
 				if stream is not None:
 					stream.close()

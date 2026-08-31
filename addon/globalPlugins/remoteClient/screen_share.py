@@ -20,6 +20,7 @@ False, the feature is never announced, and the add-on behaves exactly as before.
 """
 
 import threading
+import time
 from logging import getLogger
 
 import wx
@@ -35,11 +36,13 @@ logger = getLogger("screen_share")
 
 try:
 	import audioDucking
-	import config
+	# Under its own name: `configuration` next to it is the configuration of the
+	# add-on, and the two would be far too easy to mistake for one another.
+	import config as nvda_config
 except ImportError:
 	logger.debug("This NVDA has no audio ducking of its own", exc_info=True)
 	audioDucking = None
-	config = None
+	nvda_config = None
 
 try:
 	import synthDriverHandler
@@ -77,6 +80,10 @@ STATE_ACTIVE = "active"  # Pictures are flowing.
 MSG_REQUEST = "screen_share_request"
 MSG_RESPONSE = "screen_share_response"
 MSG_STOP = "screen_share_stop"
+#: Sent by the controlled computer when it can no longer capture its sound, so that
+#: a session which also carries a picture keeps it rather than ending. A peer built
+#: before this message ignores it, and hears silence as it used to.
+MSG_AUDIO_STOPPED = "screen_share_audio_stopped"
 MSG_OFFER = "webrtc_offer"
 MSG_ANSWER = "webrtc_answer"
 MSG_CANDIDATE = "webrtc_candidate"
@@ -109,6 +116,12 @@ DUCK_RELEASE_DELAY = 0.35
 #: synthesiser shipped with NVDA sends that notification, but one which does not
 #: would otherwise leave the sound down for the rest of the session.
 DUCK_HOLD_LIMIT = 10.0
+
+#: Attempts made at getting the native capture back before the sound is given up on,
+#: and how long is left between one and the next so that a helper which cannot start
+#: is not started again as fast as it fails.
+AUDIO_RECOVERY_LIMIT = 3
+AUDIO_RECOVERY_DELAY = 2000
 
 
 
@@ -163,9 +176,9 @@ def audio_volume():
 def set_audio_volume(value):
 	"""Remember the volume the remote sound is played at, for the sessions to come."""
 	try:
-		config = configuration.get_config()
-		config["screen_share"]["audio_volume"] = clamp_audio_volume(value)
-		config.write()
+		settings = configuration.get_config()
+		settings["screen_share"]["audio_volume"] = clamp_audio_volume(value)
+		settings.write()
 	except Exception:
 		logger.debug("Unable to save the remote sound volume", exc_info=True)
 
@@ -186,12 +199,12 @@ def nvda_ducks_every_application():
 	No ducking has been mode zero since the setting existed, which is what is compared
 	here rather than an enumeration that has not always been one.
 	"""
-	if audioDucking is None or config is None:
+	if audioDucking is None or nvda_config is None:
 		return False
 	try:
 		if not audioDucking.isAudioDuckingSupported():
 			return False
-		return int(config.conf["audio"]["audioDuckingMode"]) != 0
+		return int(nvda_config.conf["audio"]["audioDuckingMode"]) != 0
 	except Exception:
 		logger.debug("Unable to read the NVDA audio ducking mode", exc_info=True)
 		return False
@@ -247,6 +260,53 @@ def _capture_settings():
 		return {"max_fps": 15, "max_width": 1600, "quality": "balanced"}
 
 
+class _DuckReleaser:
+	"""One thread which brings the sound back at a deadline that keeps moving.
+
+	The synthesiser starting and stopping is a hot path: NVDA speaks and cancels on
+	every keystroke, and whatever runs there sits between a key being pressed and the
+	letter being heard. So the deadline is simply moved, under a condition, rather
+	than a timer being started and thrown away for each of those events.
+
+	The thread is created on the first use and then waits, costing nothing, for the
+	rest of the session.
+	"""
+
+	def __init__(self, release):
+		self._release = release
+		self._condition = threading.Condition()
+		self._deadline = None
+		self._thread = None
+
+	def arm(self, delay):
+		"""Release that many seconds from now, in place of any deadline already set."""
+		with self._condition:
+			self._deadline = time.monotonic() + delay
+			self._condition.notify_all()
+			if self._thread is None:
+				self._thread = threading.Thread(target=self._run, name="screen_share_duck", daemon=True)
+				self._thread.start()
+
+	def cancel(self):
+		with self._condition:
+			self._deadline = None
+			self._condition.notify_all()
+
+	def _run(self):
+		while True:
+			with self._condition:
+				deadline = self._deadline
+				if deadline is None:
+					self._condition.wait()
+					continue
+				left = deadline - time.monotonic()
+				if left > 0:
+					self._condition.wait(left)
+					continue
+				self._deadline = None
+			self._release()
+
+
 class ScreenShareManager:
 	"""Drive a screen sharing session and carry its signalling over the relay."""
 
@@ -271,8 +331,10 @@ class ScreenShareManager:
 		#: the timer which will bring it back. Both are only ever touched on the side
 		#: which listens.
 		self.audio_ducked = False
-		self._duck_timer = None
+		self._duck_releaser = _DuckReleaser(self._release_duck)
 		self._listening_to_speech = False
+		#: Attempts already made at getting the native capture back in this session.
+		self._audio_recovery_attempts = 0
 		#: Whether the link dropped without the session ending. A WebRTC connection can
 		#: sit in that state for tens of seconds before it either recovers or gives up,
 		#: and no media flows meanwhile.
@@ -299,6 +361,7 @@ class ScreenShareManager:
 		callbacks.register_callback("msg_" + MSG_REQUEST, self.handle_request)
 		callbacks.register_callback("msg_" + MSG_RESPONSE, self.handle_response)
 		callbacks.register_callback("msg_" + MSG_STOP, self.handle_stop)
+		callbacks.register_callback("msg_" + MSG_AUDIO_STOPPED, self.handle_audio_stopped)
 		callbacks.register_callback("msg_" + MSG_OFFER, self.handle_offer)
 		callbacks.register_callback("msg_" + MSG_ANSWER, self.handle_answer)
 		callbacks.register_callback("msg_" + MSG_CANDIDATE, self.handle_candidate)
@@ -402,7 +465,7 @@ class ScreenShareManager:
 			return
 		self._listening_to_speech = listen
 		if not listen:
-			self._cancel_duck_timer()
+			self._duck_releaser.cancel()
 			self._set_ducked(False)
 
 	def _on_speech_started(self, **kwargs):
@@ -416,31 +479,18 @@ class ScreenShareManager:
 			# Cleared while the sound was down. Bring it back rather than wait for the
 			# safety timer, so the option is heard to take effect.
 			if self.audio_ducked:
-				self._cancel_duck_timer()
+				self._duck_releaser.cancel()
 				self._set_ducked(False)
 			return
-		self._arm_duck_timer(DUCK_HOLD_LIMIT)
+		self._duck_releaser.arm(DUCK_HOLD_LIMIT)
 		self._set_ducked(True)
 
 	def _on_speech_finished(self, **kwargs):
 		"""It has finished, or was cut short: bring the sound back, after a breath."""
 		if self.audio_ducked:
-			self._arm_duck_timer(DUCK_RELEASE_DELAY)
-
-	def _arm_duck_timer(self, delay):
-		self._cancel_duck_timer()
-		timer = threading.Timer(delay, self._release_duck)
-		timer.daemon = True
-		self._duck_timer = timer
-		timer.start()
-
-	def _cancel_duck_timer(self):
-		timer, self._duck_timer = self._duck_timer, None
-		if timer is not None:
-			timer.cancel()
+			self._duck_releaser.arm(DUCK_RELEASE_DELAY)
 
 	def _release_duck(self):
-		self._duck_timer = None
 		self._set_ducked(False)
 
 	def _set_ducked(self, ducked):
@@ -580,6 +630,81 @@ class ScreenShareManager:
 			# Translators: message spoken when the sound of the watched computer stops arriving
 			ui.message(_("Sound interrupted"))
 
+	# Keeping the native capture alive.
+
+	def _handle_audio_lost(self):
+		"""The native capture stopped feeding the page: start another one.
+
+		The page keeps the track it built out of those samples, so there is nothing to
+		renegotiate: a new helper feeds the very same node, and the far end sees a track
+		which merely went quiet for a moment. Until then the page plays silence, which
+		is what an unnoticed death of the helper used to leave for good.
+		"""
+		if not self.active or self.role != ROLE_PUBLISHER or not self.audio_requested:
+			return
+		if self._audio_recovery_attempts >= AUDIO_RECOVERY_LIMIT:
+			self._give_up_on_audio()
+			return
+		self._audio_recovery_attempts += 1
+		logger.warning(
+			"The audio capture helper stopped; attempt %d of %d at starting it again",
+			self._audio_recovery_attempts,
+			AUDIO_RECOVERY_LIMIT,
+		)
+		wx.CallLater(AUDIO_RECOVERY_DELAY, self._restart_audio_capture)
+
+	def _restart_audio_capture(self):
+		if not self.active or self.role != ROLE_PUBLISHER or not self.audio_requested:
+			return
+		self.audio_helper.stop()
+		url = self.audio_helper.start(self.helper.origin)
+		if url is None:
+			self._give_up_on_audio()
+			return
+		self.helper.send(command="audio_source", url=url)
+
+	def _handle_audio_restored(self):
+		"""The page is being fed again, so the next failure starts from a clean count."""
+		self._audio_recovery_attempts = 0
+		logger.warning("The sound of this computer is being captured again")
+
+	def _give_up_on_audio(self):
+		"""The sound of this computer cannot be captured any more. Say so, and stop it.
+
+		A session which was only ever about the sound has nothing left to carry, so it
+		ends. One which also shows a screen keeps showing it: taking the picture away
+		from someone being helped, because the sound failed, would cost them more than
+		the sound was worth. The other computer is told either way, so that it hears why
+		rather than an unexplained silence.
+		"""
+		logger.warning("Giving up on capturing the sound of this computer")
+		self.audio_helper.stop()
+		if not self.video_requested:
+			self.stop()
+		else:
+			self.audio_requested = False
+			self._set_audio_active(False)
+			self._send(MSG_AUDIO_STOPPED)
+		# Translators: message spoken on the controlled computer when its sound can no longer be captured
+		ui.message(_("The sound of this computer is no longer being shared"))
+
+	def handle_audio_stopped(self, origin=None, **kwargs):
+		"""The controlled computer can no longer capture its sound.
+
+		Only the sound goes; a session which also carries a picture keeps showing it.
+		The forwarded speech comes back with it, since there is no longer a stream it
+		could be heard twice over.
+		"""
+		if not self._accept_from(origin) or origin != self.peer_id:
+			return
+		if not self.audio_active:
+			return
+		self.audio_requested = False
+		self.audio_excludes_nvda = False
+		self._set_audio_active(False)
+		# Translators: message spoken when the other computer can no longer send its sound
+		ui.message(_("The other computer stopped sending its sound"))
+
 	def stop(self, notify_peer=True):
 		"""End the current session, telling the peer about it unless it asked for it."""
 		if not self.active:
@@ -596,6 +721,7 @@ class ScreenShareManager:
 		self._set_audio_active(False)
 		self.audio_excludes_nvda = False
 		self.audio_interrupted = False
+		self._audio_recovery_attempts = 0
 		self.audio_helper.stop()
 		self.helper.stop()
 
@@ -856,6 +982,10 @@ class ScreenShareManager:
 				wx.CallAfter(ui.message, _("Screen sharing started"))
 		elif kind == "interrupted":
 			wx.CallAfter(self._handle_interruption)
+		elif kind == "audio_lost":
+			wx.CallAfter(self._handle_audio_lost)
+		elif kind == "audio_restored":
+			wx.CallAfter(self._handle_audio_restored)
 		elif kind == "failed":
 			logger.warning("Screen sharing failed: %s", event.get("reason", ""))
 			wx.CallAfter(self._report_failure)

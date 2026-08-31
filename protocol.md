@@ -600,6 +600,7 @@ credentials are derived from a secret the clients never see and expire after
         "allow_input": { "type": "boolean", "description": "Whether mouse control was actually granted." },
         "video": { "type": "boolean", "description": "Whether the picture is actually being sent. Absent means true." },
         "audio": { "type": "boolean", "description": "Whether the sound is actually being sent. Absent means false." },
+        "audio_excludes_nvda": { "type": "boolean", "description": "Whether the sound being sent leaves the screen reader of the controlled computer out of it. Absent means false, which is what a client predating that capture answers." },
         "reason": { "enum": ["declined", "busy", "unavailable"], "description": "Present when the request was refused." }
       },
       "required": ["type", "target", "accepted"]
@@ -608,6 +609,15 @@ credentials are derived from a secret the clients never see and expire after
       "type": "object",
       "properties": {
         "type": { "const": "screen_share_stop" },
+        "target": { "type": "integer" },
+        "origin": { "type": "integer" }
+      },
+      "required": ["type", "target"]
+    },
+    "screen_share_audio_stopped": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "screen_share_audio_stopped" },
         "target": { "type": "integer" },
         "origin": { "type": "integer" }
       },
@@ -669,10 +679,28 @@ from the mix the controlled computer plays, not from a microphone. Which codecs
 are used, and how they are configured, is a matter between the two helpers and is
 not part of this protocol.
 
-A controlled computer cannot leave its own screen reader out of the sound it
-sends: the mix it captures is the whole of what the machine plays. A controlling
-computer which plays that sound should therefore stop announcing the speech the
-same session forwards to it, or the remote screen reader is heard twice.
+Whether the controlled computer can leave its own screen reader out of the sound
+it sends is stated in `audio_excludes_nvda`. Where it cannot, the mix it captures
+is the whole of what the machine plays, and a controlling computer playing that
+sound should stop announcing the speech the same session forwards to it, or the
+remote screen reader is heard twice. Where it can, that forwarded speech is the
+better of the two and should keep being spoken: it arrives without the delay of an
+audio stream, and with the voice and rate of whoever is listening. A client which
+does not send the field is one which cannot do it, which is why its absence means
+false.
+
+A controlled computer which was leaving its screen reader out and can no longer do
+so at all sends `screen_share_audio_stopped`. Only the sound ends; a session which
+also carries a picture keeps it, and the controlling computer should hand the
+forwarded speech back. A session carrying nothing else is ended with
+`screen_share_stop` instead. A client which does not know this message ignores it
+and hears silence, which is what it would have heard anyway.
+
+Either end may renegotiate an established session by sending a further
+`webrtc_offer`, which is how a link that lost its network path is offered again
+over whichever one exists now. The answer travels back as an ordinary
+`webrtc_answer`. A description or candidate which no longer applies is discarded
+by the receiver without ending the session.
 
 ### Braille Support
 

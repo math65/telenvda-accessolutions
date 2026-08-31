@@ -290,22 +290,53 @@ async function openAudioBridge(url) {
 	const destination = context.createMediaStreamDestination();
 	node.connect(destination);
 
-	const socket = new WebSocket(url);
-	socket.binaryType = "arraybuffer";
-	await new Promise((resolve, reject) => {
-		socket.onopen = resolve;
-		socket.onerror = () => reject(new Error("the local audio bridge is unreachable"));
-	});
-	socket.onmessage = (event) => { node.port.postMessage(new Int16Array(event.data)); };
-
-	return {
+	/* The track is built once, out of the node, and never replaced. So a helper which
+	   dies mid-session costs nothing but the samples it was carrying: NVDA starts
+	   another one and the socket is pointed at it, feeding the very same node. Nothing
+	   is renegotiated, and the far end sees an uninterrupted track which happened to
+	   go quiet for a moment. */
+	const bridge = {
 		track: destination.stream.getAudioTracks()[0],
+		socket: null,
+		closed: false,
+		connect: (address) => connectAudioSocket(bridge, node, address),
 		close: () => {
-			try { socket.close(); } catch (e) { /* already gone */ }
+			bridge.closed = true;
+			try { if (bridge.socket) { bridge.socket.close(); } } catch (e) { /* already gone */ }
 			try { node.disconnect(); } catch (e) { /* already gone */ }
 			try { context.close(); } catch (e) { /* already gone */ }
 		},
 	};
+	await bridge.connect(url);
+	return bridge;
+}
+
+function connectAudioSocket(bridge, node, url) {
+	return new Promise((resolve, reject) => {
+		/* Reconnecting normally follows a socket that closed itself, but a helper
+		   which was replaced while still alive would otherwise go on feeding the
+		   node alongside the new one. */
+		const previous = bridge.socket;
+		bridge.socket = null;
+		if (previous) { try { previous.close(); } catch (e) { /* already gone */ } }
+		const socket = new WebSocket(url);
+		socket.binaryType = "arraybuffer";
+		socket.onmessage = (event) => { node.port.postMessage(new Int16Array(event.data)); };
+		socket.onopen = () => {
+			bridge.socket = socket;
+			resolve();
+		};
+		socket.onerror = () => reject(new Error("the local audio bridge is unreachable"));
+		socket.onclose = () => {
+			/* Only the socket in use is worth reporting: one that never opened has
+			   already been reported by the rejection above, and one replaced by a
+			   later connection is simply the old one being tidied away. The worklet
+			   is left running and plays silence until it is fed again. */
+			if (bridge.closed || bridge.socket !== socket) { return; }
+			bridge.socket = null;
+			post({ event: "audio_lost" });
+		};
+	});
 }
 
 async function startPublisher(command) {
@@ -629,6 +660,18 @@ async function handleCommand(command) {
 		} else {
 			pendingCandidates.push(candidate);
 		}
+	} else if (name === "audio_source") {
+		/* NVDA started another capture helper. Feed the node from it. */
+		if (!audioBridge || typeof command.url !== "string") { return; }
+		try {
+			await audioBridge.connect(command.url);
+		} catch (error) {
+			/* Say so rather than stay silent: NVDA counts the attempts and decides
+			   when the sound has to be given up on. */
+			post({ event: "audio_lost" });
+			return;
+		}
+		post({ event: "audio_restored" });
 	} else if (name === "volume") {
 		if (typeof command.value === "number") {
 			playbackVolume = command.value;
